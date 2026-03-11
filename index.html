@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>单词白板游戏 - Winter Summer Bird Shirt Nurse Surf</title>
+  <style>
+    body {
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: linear-gradient(to bottom, #e0f7fa, #ffffff);
+      margin: 0;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    h1 {
+      color: #0277bd;
+      margin-bottom: 10px;
+    }
+    .container {
+      display: flex;
+      gap: 40px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    #board {
+      display: grid;
+      grid-template-columns: repeat(10, 45px);
+      grid-gap: 2px;
+      background: #fff;
+      padding: 12px;
+      border: 8px solid #4fc3f7;
+      border-radius: 16px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.15);
+      user-select: none;
+      touch-action: none;
+    }
+    .cell {
+      width: 45px;
+      height: 45px;
+      background: #e3f2fd;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      font-weight: bold;
+      color: #1565c0;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .cell:hover {
+      background: #bbdefb;
+    }
+    .selected {
+      background: #ffeb3b !important;
+      color: #d81b60;
+    }
+    .found {
+      background: #c8e6c9 !important;
+      color: #2e7d32;
+      text-decoration: line-through 4px #2e7d32;
+      text-decoration-thickness: 4px;
+    }
+    #word-list {
+      font-size: 22px;
+      min-width: 220px;
+    }
+    #word-list li {
+      margin: 12px 0;
+      padding-left: 10px;
+      position: relative;
+    }
+    #word-list li.found::before {
+      content: "✔ ";
+      color: #4caf50;
+      font-weight: bold;
+    }
+    .message {
+      font-size: 28px;
+      margin: 20px;
+      color: #d81b60;
+      font-weight: bold;
+      min-height: 40px;
+    }
+  </style>
+</head>
+<body>
+
+<h1>白板找单词</h1>
+<div class="message" id="message">按住鼠标/手指滑动来找单词～</div>
+
+<div class="container">
+  <div id="board"></div>
+
+  <div>
+    <h3>要找的单词：</h3>
+    <ul id="word-list">
+      <li data-word="winter">winter</li>
+      <li data-word="summer">summer</li>
+      <li data-word="bird">bird</li>
+      <li data-word="shirt">shirt</li>
+      <li data-word="nurse">nurse</li>
+      <li data-word="surf">surf</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+// ========== 数据区 ==========
+const words = ["WINTER", "SUMMER", "BIRD", "SHIRT", "NURSE", "SURF"];
+
+const directions = [
+  [0, 1], [1, 0], [1, 1], [-1, 1],
+  [0, -1], [-1, 0], [-1, -1], [1, -1]
+];
+
+const SIZE = 10;
+let grid = Array(SIZE).fill().map(() => Array(SIZE).fill(null));
+
+let isDragging = false;
+let startCell = null;
+let currentPath = [];
+let foundWords = new Set();
+
+// ========== 纯代码音效 ==========
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+function playBeep(frequency = 800, duration = 0.08, type = 'sine', volume = 0.4) {
+  if (!audioCtx) return;
+  const oscillator = audioCtx.createOscillator();
+  const gainNode = audioCtx.createGain();
+  
+  oscillator.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+  
+  oscillator.type = type;
+  oscillator.frequency.value = frequency;
+  
+  gainNode.gain.setValueAtTime(volume, audioCtx.currentTime);
+  gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+  
+  oscillator.start();
+  oscillator.stop(audioCtx.currentTime + duration);
+}
+
+function playSuccess() {
+  playBeep(700, 0.08, 'triangle');
+  setTimeout(() => playBeep(900, 0.08, 'triangle'), 80);
+  setTimeout(() => playBeep(1100, 0.12, 'triangle'), 160);
+}
+
+function playWrong() {
+  // 短促下降音，表示“错的”
+  playBeep(500, 0.12, 'square', 0.35);
+  setTimeout(() => playBeep(350, 0.12, 'square', 0.3), 80);
+}
+
+function playWin() {
+  playBeep(600, 0.1);
+  setTimeout(() => playBeep(800, 0.1), 120);
+  setTimeout(() => playBeep(1000, 0.1), 240);
+  setTimeout(() => playBeep(1200, 0.15), 360);
+  setTimeout(() => playBeep(1500, 0.2, 'sawtooth'), 500);
+}
+
+// ========== 初始化 ==========
+function init() {
+  placeAllWords();
+  fillRandomLetters();
+  renderBoard();
+  addEventListeners();
+}
+
+function placeAllWords() {
+  for (let word of words) {
+    let placed = false;
+    let attempts = 0;
+    while (!placed && attempts < 300) {
+      attempts++;
+      const dir = directions[Math.floor(Math.random() * directions.length)];
+      const len = word.length;
+      const maxRow = SIZE - Math.abs(dir[0]) * (len - 1) - 1;
+      const maxCol = SIZE - Math.abs(dir[1]) * (len - 1) - 1;
+
+      const r = Math.floor(Math.random() * (maxRow + 1));
+      const c = Math.floor(Math.random() * (maxCol + 1));
+
+      if (canPlace(word, r, c, dir)) {
+        placeWord(word, r, c, dir);
+        placed = true;
+      }
+    }
+  }
+}
+
+function canPlace(word, r, c, dir) {
+  let row = r, col = c;
+  for (let ch of word) {
+    if (row < 0 || row >= SIZE || col < 0 || col >= SIZE) return false;
+    if (grid[row][col] !== null && grid[row][col] !== ch) return false;
+    row += dir[0];
+    col += dir[1];
+  }
+  return true;
+}
+
+function placeWord(word, r, c, dir) {
+  let row = r, col = c;
+  for (let ch of word) {
+    grid[row][col] = ch;
+    row += dir[0];
+    col += dir[1];
+  }
+}
+
+function fillRandomLetters() {
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  for (let i = 0; i < SIZE; i++) {
+    for (let j = 0; j < SIZE; j++) {
+      if (grid[i][j] === null) {
+        grid[i][j] = letters[Math.floor(Math.random() * letters.length)];
+      }
+    }
+  }
+}
+
+function renderBoard() {
+  const board = document.getElementById("board");
+  board.innerHTML = "";
+  for (let i = 0; i < SIZE; i++) {
+    for (let j = 0; j < SIZE; j++) {
+      const cell = document.createElement("div");
+      cell.className = "cell";
+      cell.textContent = grid[i][j];
+      cell.dataset.row = i;
+      cell.dataset.col = j;
+      board.appendChild(cell);
+    }
+  }
+}
+
+function addEventListeners() {
+  const board = document.getElementById("board");
+
+  const getCell = (e) => {
+    let el;
+    if (e.touches) {
+      const touch = e.touches[0] || e.changedTouches[0];
+      el = document.elementFromPoint(touch.clientX, touch.clientY)?.closest(".cell");
+    } else {
+      el = e.target.closest(".cell");
+    }
+    if (!el) return null;
+    return {
+      row: +el.dataset.row,
+      col: +el.dataset.col,
+      el
+    };
+  };
+
+  const startDrag = (e) => {
+    e.preventDefault();
+    const cell = getCell(e);
+    if (!cell) return;
+    isDragging = true;
+    startCell = cell;
+    currentPath = [cell];
+    cell.el.classList.add("selected");
+  };
+
+  const moveDrag = (e) => {
+    if (!isDragging) return;
+    e.preventDefault();
+    const cell = getCell(e);
+    if (!cell) return;
+
+    const last = currentPath[currentPath.length - 1];
+    if (cell.row === last.row && cell.col === last.col) return;
+
+    const dr = Math.abs(cell.row - last.row);
+    const dc = Math.abs(cell.col - last.col);
+    if (dr <= 1 && dc <= 1 && !(dr === 0 && dc === 0)) {
+      if (!currentPath.some(c => c.row === cell.row && c.col === cell.col)) {
+        currentPath.push(cell);
+        cell.el.classList.add("selected");
+      }
+    }
+  };
+
+  const endDrag = () => {
+    if (!isDragging) return;
+    isDragging = false;
+
+    if (currentPath.length < 3) {  // 太短直接清空，不播放音效
+      clearSelection();
+      return;
+    }
+
+    const wordStr = currentPath.map(c => grid[c.row][c.col]).join("");
+    const revStr = [...currentPath].reverse().map(c => grid[c.row][c.col]).join("");
+
+    let isCorrect = false;
+    for (let w of words) {
+      if (wordStr === w || revStr === w) {
+        if (!foundWords.has(w)) {
+          foundWords.add(w);
+          markAsFound(currentPath);
+          playSuccess();
+          updateWordList(w);
+          checkWin();
+        }
+        isCorrect = true;
+        break;
+      }
+    }
+
+    if (!isCorrect) {
+      playWrong();  // 错的音效
+    }
+
+    clearSelection();
+  };
+
+  function clearSelection() {
+    document.querySelectorAll(".selected").forEach(el => {
+      if (!el.classList.contains("found")) el.classList.remove("selected");
+    });
+    currentPath = [];
+    startCell = null;
+  }
+
+  // 鼠标事件
+  board.addEventListener("mousedown", startDrag);
+  board.addEventListener("mousemove", moveDrag);
+  document.addEventListener("mouseup", endDrag);
+  board.addEventListener("mouseleave", endDrag);
+
+  // 触屏事件
+  board.addEventListener("touchstart", startDrag, {passive: false});
+  board.addEventListener("touchmove", moveDrag, {passive: false});
+  board.addEventListener("touchend", endDrag);
+  board.addEventListener("touchcancel", endDrag);
+}
+
+function markAsFound(path) {
+  path.forEach(c => {
+    c.el.classList.remove("selected");
+    c.el.classList.add("found");
+  });
+}
+
+function updateWordList(word) {
+  document.querySelectorAll("#word-list li").forEach(li => {
+    if (li.dataset.word.toUpperCase() === word) {
+      li.classList.add("found");
+    }
+  });
+}
+
+function checkWin() {
+  if (foundWords.size === words.length) {
+    document.getElementById("message").textContent = "太棒了！全部找到啦！🎉🏆";
+    playWin();
+  }
+}
+
+// 开始游戏
+init();
+</script>
+</body>
+</html>
